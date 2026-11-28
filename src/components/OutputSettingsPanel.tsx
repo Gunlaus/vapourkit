@@ -1,4 +1,3 @@
-import { hdrEncodingArgs } from '../../electron/hdrSettings';
 import { EncodingSupportPanel } from './EncodingSupportPanel';
 import { GuidedEncodingControls } from './GuidedEncodingControls';
 // OutputSettingsPanel.tsx
@@ -433,12 +432,6 @@ export const OutputSettingsPanel = memo<OutputSettingsPanelProps>(({
           </>
         )}
 
-        {hdrEnabled && <div className="text-xs text-accent-400">PQ HDR · BT.2020 · 10-bit (managed)
-          <details className="text-ink-400"><summary>Effective video arguments</summary><pre className="whitespace-pre-wrap break-all">{(() => {
-            try { return hdrEncodingArgs(encoding, showAdvanced ? encoding.customArgs : simpleArgs).join(' '); }
-            catch (error) { return error instanceof Error ? error.message : String(error); }
-          })()}</pre></details>
-        </div>}
         {/* Advanced Mode - Raw FFmpeg Args */}
         {showAdvanced && (
           <div>
@@ -476,7 +469,7 @@ export const OutputSettingsPanel = memo<OutputSettingsPanelProps>(({
         </div>
       </div>
       )}
-      {!benchmarkMode && <div className="px-3 pb-3"><EncodingSupportPanel encoding={encoding} processingFormat={processingFormat} disabled={isProcessing} onChange={onEncodingChange} onProcessingFormatChange={onProcessingFormatChange} /></div>}
+      {!benchmarkMode && <EncodingSupportPanel encoding={encoding} processingFormat={processingFormat} disabled={isProcessing} onChange={onEncodingChange} onProcessingFormatChange={onProcessingFormatChange} />}
     </Section>
   );
 });

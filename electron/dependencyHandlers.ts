@@ -47,7 +47,11 @@ export function registerDependencyHandlers(
   }), async request => {
     const ffmpeg = FFmpegManager.getFFmpegPath();
     if (!ffmpeg) return { available: false, category: 'ffmpeg', message: 'FFmpeg is missing. Repair it using Start Setup in Settings.' };
-    return checkNvencEncoder(ffmpeg, request.encoder, request.pixelFormat);
+    const support = await checkNvencEncoder(ffmpeg, request.encoder, request.pixelFormat);
+    const message = `[NVENC] ${request.encoder} (${request.pixelFormat}): ${support.message}`;
+    if (support.available) logger.info(message);
+    else logger.warn(message);
+    return support;
   });
 
   ipcMain.handle('check-dependencies', 

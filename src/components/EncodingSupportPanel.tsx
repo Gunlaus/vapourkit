@@ -36,17 +36,15 @@ export function EncodingSupportPanel({ encoding, processingFormat, disabled, onC
     const codec = simpleCodecOf(selected)?.codec ?? 'h264';
     onChange({ ...encoding, mode: 'simple', simple: simpleWithEncoder({ ...encoding.simple, codec }, 'software') });
   };
-  return <div className="border border-ink-700 rounded p-2 space-y-2 text-xs">
-    <button type="button" disabled={disabled || checking} className="text-accent-400 disabled:opacity-50" onClick={() => void test()}>{checking ? 'Testing NVENC...' : 'Test selected NVENC encoder'}</button>
-    {support && <>
-      <p role="status" className={support.available ? 'text-ok-400' : 'text-warn-400'}>{support.message}</p>
-      {!support.available && <div className="flex flex-wrap gap-3">
+  if (!support || support.available) return null;
+  return <div className="mx-3 mb-3 border border-ink-700 rounded p-2 space-y-2 text-xs">
+    <button type="button" disabled={disabled || checking} className="text-accent-400 disabled:opacity-50" onClick={() => void test()}>{checking ? 'Testing NVENC...' : 'Retry NVENC check'}</button>
+      <p role="status" className="text-warn-400">{support.message}</p>
+      <div className="flex flex-wrap gap-3">
         <button type="button" disabled={disabled} className="text-accent-400" onClick={useCpu}>Use CPU encoding</button>
         {support.category === 'format' && <button type="button" disabled={disabled} className="text-accent-400" onClick={() => onProcessingFormatChange('vs.YUV420P8')}>Use YUV 4:2:0 8-Bit</button>}
         {['driver', 'libraries'].includes(support.category) && <button type="button" className="text-accent-400" onClick={() => void window.electronAPI.openExternal('https://www.nvidia.com/Download/index.aspx')}>NVIDIA driver downloads</button>}
-      </div>}
+      </div>
       {support.details && <details><summary className="text-ink-400 cursor-pointer">Encoder error details</summary><pre className="whitespace-pre-wrap break-words text-[10px] max-h-40 overflow-auto">{support.details}</pre></details>}
-    </>}
-    {!support && <p className="text-ink-500">Advisory capability test using default options. Your render uses the selected encoding settings; a failed test can be overridden.</p>}
   </div>;
 }
