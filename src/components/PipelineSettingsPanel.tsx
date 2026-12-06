@@ -49,6 +49,21 @@ export function PipelineSettingsPanel() {
       <label className="block">Preview frames per second <input aria-label="Encoding preview frames per second" type="number" className="ml-2 w-16 bg-ink-900" min="0.1" max="5" step="0.1" value={settings.previewFps} onChange={e => update({ previewFps: Number(e.target.value) })} /></label>
       <label className="flex gap-2 items-center"><input type="checkbox" checked={settings.trtCudaGraphs} onChange={e => update({ trtCudaGraphs: e.target.checked })} />VapourSynth AI model CUDA Graphs</label>
       <p>Reduces GPU launch overhead without changing model precision. Falls back if graph setup fails.</p>
+      <label className="flex gap-2 items-center"><input type="checkbox" checked={settings.optimizeRgb} onChange={e => update({ optimizeRgb: e.target.checked })} />Keep compatible image-model stages in RGB</label>
+      <label className="flex gap-2 items-center"><input type="checkbox" checked={settings.directEncode} onChange={e => update({ directEncode: e.target.checked })} />Direct encoding when no frame processing is needed</label>
+      <details>
+        <summary className="cursor-pointer">Experimental GPU optimization</summary>
+        <div className="space-y-3 mt-3">
+          <label className="flex gap-2 items-center"><input type="checkbox" checked={settings.fusedModels} onChange={e => update({ fusedModels: e.target.checked })} />Combine compatible FP32 image models (TensorRT-RTX)</label>
+          <p>Creates a separate engine after an ONNX parity check. Unsupported chains use separate models; compare exported output before adopting it.</p>
+          <label className="flex gap-2 items-center"><input type="checkbox" checked={settings.tuneStreams} onChange={e => update({ tuneStreams: e.target.checked })} />Benchmark and cache inference stream selection</label>
+          <p>First use runs a short inference benchmark within your stream limit. Compare full render speed; short samples cannot predict every workflow.</p>
+          <label className="block">HDRTVNet++ compute<select aria-label="HDRTVNet compute" className="ml-2 bg-ink-900" value={settings.hdrCompute} onChange={e => update({ hdrCompute: e.target.value as PipelineSettings['hdrCompute'] })}>
+            <option value="reference">Reference FP32 (no TF32)</option><option value="tf32">FP32 with TF32 allowed</option><option value="fp16">Mixed FP16 (quality comparison required)</option>
+          </select></label>
+          <label className="block">HDR inference streams<input aria-label="HDR inference streams" className="ml-2 w-16 bg-ink-900" type="number" min="1" max="4" value={settings.hdrStreams} onChange={e => update({ hdrStreams: Number(e.target.value) })} /></label>
+        </div>
+      </details>
       <details>
         <summary className="cursor-pointer">Advanced VapourSynth scheduling</summary>
         <div className="space-y-3 mt-3">

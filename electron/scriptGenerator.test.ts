@@ -1,3 +1,6 @@
+import { configManager } from './configManager';
+import { spawnSync } from 'child_process';
+import { DEFAULT_PIPELINE_SETTINGS } from './pipelineSettings';
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import * as TOML from '@iarna/toml';
 import * as path from 'path';
@@ -253,7 +256,7 @@ describe('inference backend selection', () => {
     const templatePath = path.join(testRoot, 'data', 'config', 'vapoursynth_template.vpy');
     const before = await fs.readFile(templatePath, 'utf-8');
     const script = await generate([aiFilter(0, 'C:/models/m.engine')], false, undefined, 2, 'win32', {
-      previewHeight: 720, previewFps: 1, trtCudaGraphs: false, cpuThreads: 6, cacheMiB: 2048, frameRequests: 4,
+      ...DEFAULT_PIPELINE_SETTINGS, previewHeight: 720, previewFps: 1, trtCudaGraphs: false, cpuThreads: 6, cacheMiB: 2048, frameRequests: 4,
     });
     expect(script).toContain('use_cuda_graph=False');
     expect(script).toContain('core.num_threads = 6');
@@ -929,4 +932,45 @@ it('generates a dedicated HDRTVNet++ adapter with private paths and one inferenc
   expect(script).toContain('hdrtvnet');
   expect(script).toContain('streams=1');
   expect(script).toContain('backend="tensorrt"');
+});
+
+
+it('retains RGB only at adjacent unreferenced image-model boundaries and can disable it', async () => {
+  const models = [aiFilter(0, 'C:/models/a.onnx', 'tensorrt-rtx'), aiFilter(1, 'C:/models/b.onnx', 'tensorrt-rtx')];
+  expect((await generate(models, false, 'tensorrt-rtx')).match(/# Convert to YUV for filter compatibility/g)).toHaveLength(1);
+  expect((await generate(models, true, 'tensorrt-rtx')).match(/# Convert to YUV for filter compatibility/g)).toHaveLength(2);
+  expect((await generate(models, false, 'tensorrt-rtx', undefined, 'win32', { ...DEFAULT_PIPELINE_SETTINGS, optimizeRgb: false })).match(/# Convert to YUV for filter compatibility/g)).toHaveLength(2);
+  const separated = [models[0], customFilter(1, 'VS'), { ...models[1], order: 2 }];
+  expect((await generate(separated, false, 'tensorrt-rtx')).match(/# Convert to YUV for filter compatibility/g)).toHaveLength(2);
+});
+
+it('emits valid optional fusion with a complete separate-model fallback', async () => {
+  const precision = vi.spyOn(configManager, 'isModelFp32').mockReturnValue(true);
+  try {
+    const script = await generate([aiFilter(0, 'C:/models/a.onnx', 'tensorrt-rtx'), aiFilter(1, 'C:/models/b.onnx', 'tensorrt-rtx')], false, 'tensorrt-rtx', 2, 'win32', { ...DEFAULT_PIPELINE_SETTINGS, fusedModels: true });
+    expect(script).toContain('_vk_fusion.load_chain');
+    expect(script).toContain('Separate-model fallback:');
+    expect(script).toContain('clip = _vk_before_fusion');
+    const python = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', 'import ast,sys; ast.parse(sys.stdin.read())'], { input: script, encoding: 'utf8' });
+    expect(python.status, python.stderr).toBe(0);
+  } finally { precision.mockRestore(); }
+});
+
+it('finishes fused AI-to-HDR once and keeps ordinary HDR conversion in the fallback', async () => {
+  const precision = vi.spyOn(configManager, 'isModelFp32').mockReturnValue(true);
+  try {
+    const generator = new VapourSynthScriptGenerator('win32');
+    const file = await generator.generateScript({ inputVideo: 'source.mkv', defaultBackend: 'tensorrt-rtx',
+      filters: [aiFilter(0, 'C:/models/a.onnx', 'tensorrt-rtx')], performance: { ...DEFAULT_PIPELINE_SETTINGS, fusedModels: true },
+      colorimetry: { overwriteMatrix: false, matrix709: true, defaultMatrix: '709', defaultPrimaries: '709', defaultTransfer: '709',
+        hdr: { enabled: true, method: 'hdrtvnet', preset: 'natural', peakNits: 1000, referenceWhite: 203, strength: .35, chroma: 'auto', sourceTransfer: 'auto' } },
+    });
+    const script = await fs.readFile(file, 'utf8'); await fs.remove(file);
+    expect(script).toContain('with_hdr=True');
+    expect(script).toContain('if _vk_fused_hdr:');
+    expect(script.match(/_vk_hdr.finish_ai/g)).toHaveLength(1);
+    expect(script).toContain('else:\n    clip = _vk_hdr.convert');
+    const python = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', 'import ast,sys; ast.parse(sys.stdin.read())'], { input: script, encoding: 'utf8' });
+    expect(python.status, python.stderr).toBe(0);
+  } finally { precision.mockRestore(); }
 });

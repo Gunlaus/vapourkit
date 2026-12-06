@@ -71,6 +71,10 @@ export function useQueueProcessing(options: UseQueueProcessingOptions) {
         if (nextItem.workflow.segment?.enabled) {
           onLog(`Segment: frames ${nextItem.workflow.segment.startFrame} to ${nextItem.workflow.segment.endFrame === -1 ? 'end' : nextItem.workflow.segment.endFrame}`);
         }
+        // Source probe only: no GPU context, model build or decoder indexing
+        // competes with the running render, and its result uses the normal cache.
+        const following = queue.find(item => item.id !== nextItem.id && item.status === 'pending');
+        if (following) void window.electronAPI.prefetchSource(following.videoPath).catch(() => {});
         const result = await window.electronAPI.startUpscale(
           nextItem.videoPath,
           nextItem.workflow.selectedModel || '',

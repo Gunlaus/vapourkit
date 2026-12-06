@@ -1,3 +1,5 @@
+import { SuccessCache } from './successCache';
+import { stat } from 'fs/promises';
 import { spawn } from 'child_process';
 import { parseNvencDriverError, describeNvencDriverError } from './nvencCheck';
 import { splitArgs } from './encodingSettings';
@@ -72,13 +74,19 @@ export function probeNvencEncoder(ffmpegPath: string, encoder: NvencEncoder, pix
 
 // The UI's advisory test and a render preflight may arrive together. Sharing
 // that probe avoids consuming two hardware sessions just to test one encoder.
+const successfulProbes = new SuccessCache<EncodingSupport>();
 const inFlight = new Map<string, Promise<EncodingSupport>>();
-export function checkNvencEncoder(ffmpegPath: string, encoder: NvencEncoder, pixelFormat: string,
+export async function checkNvencEncoder(ffmpegPath: string, encoder: NvencEncoder, pixelFormat: string,
   isCancelled: () => boolean = () => false): Promise<EncodingSupport> {
-  const key = JSON.stringify([ffmpegPath, encoder, pixelFormat]);
+  let stamp = '';
+  try { const info = await stat(ffmpegPath); stamp = `${info.size}:${info.mtimeMs}`; } catch { /* Probe reports missing FFmpeg. */ }
+  const key = JSON.stringify([ffmpegPath, stamp, encoder, pixelFormat, process.env.CUDA_VISIBLE_DEVICES]);
+  const cached = successfulProbes.get(key);
+  if (cached && !isCancelled()) return cached;
   let pending = inFlight.get(key);
   if (!pending) {
     pending = probeNvencEncoder(ffmpegPath, encoder, pixelFormat, 15000, isCancelled)
+      .then(result => { if (result.available) successfulProbes.set(key, result); return result; })
       .finally(() => inFlight.delete(key));
     inFlight.set(key, pending);
   }

@@ -17,6 +17,14 @@ class HdrAiTests(unittest.TestCase):
         self.assertIn('--minShapes=input:1x3x128x128', args)
         self.assertNotIn('--fp16', args)
 
+    def test_explicit_compute_modes_and_composed_input_name(self):
+        args = ai.engine_arguments('model.onnx', 'cache.engine', [1,3,128,160], 'tensorrt-rtx', 'fp16', 'm0/input')
+        self.assertIn('--fp16', args)
+        self.assertIn('--optShapes=m0/input:1x3x128x160', args)
+        self.assertNotIn('--noTF32', args)
+        self.assertNotIn('--fp16', ai.engine_arguments('m', 'e', [1,3,128,160], 'tensorrt', 'tf32'))
+        with self.assertRaises(ValueError): ai.engine_arguments('m', 'e', [1,3,128,160], 'tensorrt', 'invalid')
+
     def test_build_is_validated_cached_and_output_is_marked_as_pq(self):
         with tempfile.TemporaryDirectory() as folder:
             clip = types.SimpleNamespace(width=160, height=128)

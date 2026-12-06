@@ -8,16 +8,21 @@ import sys
 ABI = 1
 
 
-def engine_arguments(source, engine, shape, backend):
-    def size(values): return 'input:' + 'x'.join(map(str, values))
-    return ['--vkRuntime=' + backend, '--vkAdapter=rgb-window-v1',
+def engine_arguments(source, engine, shape, backend, compute='reference', input_name='input'):
+    def size(values): return input_name + ':' + 'x'.join(map(str, values))
+    args = ['--vkRuntime=' + backend, '--vkAdapter=rgb-window-v1',
             '--onnx=' + str(source), '--saveEngine=' + str(engine),
             '--minShapes=' + size([1, 3, 128, 128]),
             '--optShapes=' + size(shape), '--maxShapes=' + size(shape),
-            '--builderOptimizationLevel=3', '--noTF32']
+            '--builderOptimizationLevel=3']
+    if compute == 'reference': args.append('--noTF32')
+    elif compute == 'fp16': args.append('--fp16')
+    elif compute != 'tf32': raise ValueError('Unknown HDR compute mode.')
+    return args
 
 
-def load_model(clip, source, cache, backend, builder, streams=1, cuda_graph=True):
+def load_model(clip, source, cache, backend, builder, streams=1, cuda_graph=True, compute='reference'):
+    if compute not in ('reference', 'tf32', 'fp16'): raise ValueError('Unknown HDR compute mode.')
     import vapoursynth as vs
     import vk_model_runtime as common
     if backend not in ('tensorrt', 'tensorrt-rtx'):
@@ -32,7 +37,7 @@ def load_model(clip, source, cache, backend, builder, streams=1, cuda_graph=True
     if backend == 'tensorrt-rtx': identity = common.canonical_rtx_identity(identity)
     contract = common.graph_contract(source)
     key = hashlib.sha256(json.dumps(dict(abi=ABI, source=contract, shape=shape,
-        runtime=identity, backend=backend, precision='fp32-no-tf32'), sort_keys=True).encode()).hexdigest()
+        runtime=identity, backend=backend, precision='fp32-no-tf32' if compute == 'reference' else compute), sort_keys=True).encode()).hexdigest()
     folder = Path(cache) / backend
     folder.mkdir(parents=True, exist_ok=True)
     engine = folder / (key + '.engine')
@@ -41,8 +46,8 @@ def load_model(clip, source, cache, backend, builder, streams=1, cuda_graph=True
         recorded = manifest.get('runtime') if manifest else None
         if backend == 'tensorrt-rtx': recorded = common.canonical_rtx_identity(recorded)
         if not manifest or recorded != identity:
-            print('[vk-hdr] Building a separate validated HDRTVNet++ FP32 engine.', file=sys.stderr, flush=True)
-            subprocess.run([sys.executable, '-u', str(builder), *engine_arguments(source, engine, shape, backend)],
+            print('[vk-hdr] Building a separate validated HDRTVNet++ engine (' + compute + ').', file=sys.stderr, flush=True)
+            subprocess.run([sys.executable, '-u', str(builder), *engine_arguments(source, engine, shape, backend, compute, contract.get('inputs', [{'name': 'input'}])[0]['name'])],
                 check=True, timeout=1800, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr)
             manifest = common.engine_metadata(engine)
             recorded = manifest.get('runtime') if manifest else None

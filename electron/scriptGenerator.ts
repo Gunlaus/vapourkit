@@ -1,3 +1,4 @@
+import { resolveOnnxPath } from './providers/onnxPath';
 import { prepareHdrTvNet } from './hdrTvNet';
 import { hdrSettingsSchema, type HdrSettings } from './hdrSettings';
 import { prepareVsShader } from './shaders';
@@ -333,7 +334,7 @@ export class VapourSynthScriptGenerator {
    * renamed over it, so a script starting meanwhile never reads half a file.
    */
   private async syncRuntime(): Promise<void> {
-    for (const helper of ['vk_model_runtime.py', 'vk_rtx_runtime.py', 'vk_hdr_runtime.py', 'vk_hdr_ai.py']) {
+    for (const helper of ['vk_model_runtime.py', 'vk_rtx_runtime.py', 'vk_hdr_runtime.py', 'vk_hdr_ai.py', 'vk_fused_models.py', 'vk_stream_tuning.py']) {
       const helperSource = path.join(fixAsarPath(app.getAppPath()), 'include', helper);
       if (await fs.pathExists(helperSource)) {
         await fs.ensureDir(PATHS.CONFIG);
@@ -373,6 +374,9 @@ export class VapourSynthScriptGenerator {
     const templatePath = this.getTemplatePath();
     let template = await fs.readFile(templatePath, 'utf-8');
     const performance = pipelineSettingsSchema.parse(config.performance ?? {});
+    const bundledTemplate = await fs.readFile(path.join(fixAsarPath(app.getAppPath()), 'include', 'vapoursynth_template.vpy'), 'utf8').catch(() => '');
+    const standardTemplate = !!bundledTemplate && template.trim() === bundledTemplate.trim();
+    template = `import os as _vk_perf_os\n_vk_perf_os.environ['VK_TUNE_STREAMS'] = '${performance.tuneStreams ? '1' : '0'}'\n` + template;
 
     // This main-process boundary protects against imported settings, workflows,
     // and queue items containing a backend unsupported by the current OS.
@@ -390,7 +394,7 @@ export class VapourSynthScriptGenerator {
       if (!['tensorrt', 'tensorrt-rtx'].includes(defaultBackend)) throw new Error('HDRTVNet++ needs TensorRT or TensorRT-RTX in the inference selector.');
       const assets = await prepareHdrTvNet();
       const builder = await ensureEngineBuilderScript();
-      hdrInference = `, model=${pyString(assets.model)}, cache=${pyString(assets.cache)}, backend=${pyString(defaultBackend)}, builder=${pyString(builder)}, streams=1, cuda_graph=${performance.trtCudaGraphs ? 'True' : 'False'}`;
+      hdrInference = `, model=${pyString(assets.model)}, cache=${pyString(assets.cache)}, backend=${pyString(defaultBackend)}, builder=${pyString(builder)}, streams=${performance.hdrStreams}, compute=${pyString(performance.hdrCompute)}, cuda_graph=${performance.trtCudaGraphs ? 'True' : 'False'}`;
     }
     const outputFormat = hdr.enabled ? 'vs.YUV420P10' : config.outputFormat || 'vs.YUV420P8';
 
@@ -489,6 +493,15 @@ export class VapourSynthScriptGenerator {
 
     let previewOutputIndex = 0;
 
+    const keepRgbAt = (filter: Filter, modelType: ModelType): boolean => {
+      if (!performance.optimizeRgb || !standardTemplate || config.generatePreviewOutputs || sideChains.length || wantedStages.size || modelType !== 'image') return false;
+      const position = enabledMain.indexOf(filter);
+      if (position < 0) return false;
+      const next = enabledMain[position + 1];
+      return next ? next.filterType === 'aiModel' && !!next.modelPath && configManager.getModelType(next.modelPath) === 'image'
+        : hdr.enabled && hdr.method === 'hdrtvnet';
+    };
+
     /** One step's code, and its picture kept when something names it. */
     const emitStep = (filter: Filter, first: number): string | null => {
       let stageLabel: string | null = null;
@@ -511,7 +524,7 @@ export class VapourSynthScriptGenerator {
         const filterUseFp32 = configManager.isModelFp32(filter.modelPath);
         const filterModelType = configManager.getModelType(filter.modelPath);
         const filterTemporalFrames = configManager.getTemporalFrames(filter.modelPath);
-        filterCode += this.generateAIModelCode(filter, provider, filterUseFp32, filterModelType, defaultMatrix, defaultPrimaries, defaultTransfer, filter.numStreams ?? config.numStreams, filterTemporalFrames, performance.trtCudaGraphs);
+        filterCode += this.generateAIModelCode(filter, provider, filterUseFp32, filterModelType, defaultMatrix, defaultPrimaries, defaultTransfer, filter.numStreams ?? config.numStreams, filterTemporalFrames, performance.trtCudaGraphs, keepRgbAt(filter, filterModelType));
         stageLabel = this.basename(filter.modelPath).replace(/\.(onnx|engine)$/i, '');
       } else if (filter.filterType === 'custom' && filter.code.trim()) {
         // Insert custom filter code
@@ -560,6 +573,13 @@ export class VapourSynthScriptGenerator {
       emittedStages.add(head.id);
     }
 
+    const fusedEligible = performance.fusedModels && standardTemplate && !config.generatePreviewOutputs && !sideChains.length && !wantedStages.size
+      && enabledMain.length >= 1 && enabledMain.length + (hdr.enabled ? 1 : 0) >= 2
+      && enabledMain.length + (hdr.enabled ? 1 : 0) <= 3
+      && (!hdr.enabled || hdr.method === 'hdrtvnet') && defaultBackend === 'tensorrt-rtx'
+      && enabledMain.every(f => f.filterType === 'aiModel' && f.modelPath && configManager.isModelFp32(f.modelPath)
+        && configManager.getModelType(f.modelPath) === 'image' && resolveFilterBackend(f.backend, defaultBackend) === 'tensorrt-rtx');
+    const fusionStart = filterCode.length;
     for (const filter of enabledMain) {
       const stageLabel = emitStep(filter, mainFirst);
       // Register an output after each stage that actually emitted code
@@ -567,6 +587,20 @@ export class VapourSynthScriptGenerator {
         previewOutputIndex++;
         filterCode += `_vk_set_output(clip, ${previewOutputIndex}, ${pyString(`${previewOutputIndex}. ${stageLabel}`)})\n\n`;
       }
+    }
+
+    if (fusedEligible) {
+      const ordinary = filterCode.slice(fusionStart);
+      const paths = enabledMain.map(f => resolveOnnxPath(f.modelPath!));
+      if (hdr.enabled) paths.push((await prepareHdrTvNet()).model);
+      const builder = await ensureEngineBuilderScript();
+      const first = enabledMain[0];
+      const initial = this.generateAIModelCode(first, getProvider('tensorrt-rtx'), true, 'image', defaultMatrix, defaultPrimaries, defaultTransfer).split('# Single-frame upscaling')[0];
+      const fused = `import vk_fused_models as _vk_fusion\nclip = _vk_fusion.load_chain(clip, ${JSON.stringify(paths)}, ${pyString(path.join(PATHS.APP_DATA, 'fused-models'))}, ${pyString(builder)}, ${pyString(PATHS.PYTHON)}, with_hdr=${hdr.enabled ? 'True' : 'False'}, streams=${hdr.enabled ? performance.hdrStreams : config.numStreams ?? 2}, cuda_graph=${performance.trtCudaGraphs ? 'True' : 'False'}, compute=${pyString(performance.hdrCompute)})\n`;
+      const finish = hdr.enabled ? '_vk_fused_hdr = True\n' : 'clip = core.resize.Point(clip, format=vs.YUV444P16, matrix_s="709", primaries_s="709", transfer_s="709")\n';
+      const indent = (code: string) => code.split('\n').map(line => '    ' + line).join('\n');
+      filterCode = filterCode.slice(0, fusionStart) + '_vk_fused_hdr = False\n_vk_before_fusion = clip\ntry:\n' + indent(initial + fused + finish)
+        + '\nexcept Exception as _vk_fusion_error:\n    print("[vk-fusion] Separate-model fallback:", _vk_fusion_error)\n    clip = _vk_before_fusion\n' + indent(ordinary) + '\n';
     }
 
     // One tab per side chain, its last picture, clear of the main chain's
@@ -613,7 +647,7 @@ export class VapourSynthScriptGenerator {
       const standardTemplate = await fs.readFile(path.join(fixAsarPath(app.getAppPath()), 'include', 'vapoursynth_template.vpy'), 'utf8');
       const standardTail = standardTemplate.slice(standardTemplate.lastIndexOf(end)).trim();
       if (template.slice(at).trim() !== standardTail) throw new Error('HDR cannot safely replace a customized output conversion. Restore the standard script template or disable HDR.');
-      template = template.slice(0, at) + `# Managed HDR conversion after all SDR filters.\nclip = _vk_hdr.convert(clip, _vk_hdr_settings${hdrInference})\nclip = vk_timed_output(clip, vk_source_fps, source_timecodes)\n`;
+      template = template.slice(0, at) + `# Managed HDR conversion after all SDR filters.\n${fusedEligible ? 'if _vk_fused_hdr:\n    clip = _vk_hdr.finish_ai(clip, _vk_hdr_settings)\nelse:\n    ' : ''}clip = _vk_hdr.convert(clip, _vk_hdr_settings${hdrInference})\nclip = vk_timed_output(clip, vk_source_fps, source_timecodes)\n`;
       if (config.generatePreviewOutputs) {
         template += `_vk_set_output(_vk_hdr.sdr_preview(clip), ${Math.max(previewOutputIndex + 1, SIDE_CHAIN_OUTPUT_BASE + sideChains.length)}, "HDR — SDR preview")\n`;
       } else template += 'clip.set_output()\n';
@@ -645,7 +679,7 @@ export class VapourSynthScriptGenerator {
    * (RGB conversion, temporal frame shifting, YUV restore) is backend-agnostic;
    * the model invocation itself comes from the filter's inference provider.
    */
-  private generateAIModelCode(filter: Filter, provider: InferenceProvider, useFp32: boolean, modelType: ModelType, defaultMatrix: string, defaultPrimaries: string, defaultTransfer: string, numStreams?: number, temporalFrames?: number, useCudaGraph = true): string {
+  private generateAIModelCode(filter: Filter, provider: InferenceProvider, useFp32: boolean, modelType: ModelType, defaultMatrix: string, defaultPrimaries: string, defaultTransfer: string, numStreams?: number, temporalFrames?: number, useCudaGraph = true, keepRgb = false): string {
     if (!filter.modelPath) return '';
 
     // Constant for the VapourSynth clip variable name
@@ -687,6 +721,7 @@ export class VapourSynthScriptGenerator {
       code += '\n';
     }
 
+    if (keepRgb) return code + '# Keep floating RGB for the next compatible AI stage.\n\n';
     // Convert to YUV for filter compatibility
     code += '# Convert to YUV for filter compatibility\n';
     code += `${CLIP} = core.resize.Point(${CLIP}, format=vs.YUV444P16, matrix_s="709", primaries_s="709", transfer_s="709")\n\n`;

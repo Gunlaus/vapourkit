@@ -55,6 +55,7 @@ export interface RocmSettingResult {
 export interface ElectronAPI {
   listFilterRepository: (refresh: boolean) => Promise<import('../electron/filterRepositoryTypes').RepositoryEntry[]>;
   installRepositoryFilter: (id: string) => Promise<{ message: string }>;
+  prefetchSource: (file: string) => Promise<{ success: boolean }>;
   checkEncodingSupport: (request: { encoder: import('../electron/encodingSupportTypes').NvencEncoder; pixelFormat: string }) => Promise<import('../electron/encodingSupportTypes').EncodingSupport>;
   getPipelineSettings: () => Promise<import('../electron/pipelineSettings').PipelineSettings>;
   chooseShader: (presetId?: string) => Promise<import('../electron/shaderTypes').ShaderSettings | null>;

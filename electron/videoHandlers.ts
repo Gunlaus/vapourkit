@@ -1,15 +1,18 @@
+import { canDirectEncode, type DirectStream } from './directEncode';
+import { fixAsarPath } from './utils';
 import { useNativeShaders } from './shaderRouting';
 import { nvencRuntimeStatus } from './nvencRuntime';
 import { nvencPreflight } from './nvencPreflight';
 import { NvencExecutor } from './nvencExecutor';
 import { nvencEncoderOf } from './encodingSupport';
-import { setPreviewEnabled } from './previewSettings';
-import { ipcMain, BrowserWindow, shell, dialog, MessageChannelMain, type MessagePortMain } from 'electron';
+import { isPreviewEnabled, setPreviewEnabled } from './previewSettings';
+import { app, ipcMain, BrowserWindow, shell, dialog, MessageChannelMain, type MessagePortMain } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs-extra';
 import * as os from 'os';
 import { randomUUID } from 'crypto';
-import { spawn } from 'child_process';
+import { spawn, execFile } from 'child_process';
+import { promisify } from 'util';
 import { logger } from './logger';
 import { PATHS } from './constants';
 import { configManager } from './configManager';
@@ -237,6 +240,8 @@ export function registerVideoHandlers(
     }
   });
 
+  handleValidated('prefetch-source', z.string().min(1), async file => { await probeVideo(file); return { success: true }; });
+
   handleValidated('read-video-file', z.string().min(1), async (filePath) => {
     try {
       // Check file size first to prevent loading massive files into memory
@@ -433,6 +438,31 @@ export function registerVideoHandlers(
             return result.response === 1;
           });
         }
+        // A direct route is deliberately narrow: standard template, no filters,
+        // no color/format changes, no trimming, and an explicitly tagged SDR stream.
+        const perf = configManager.getPipelineSettings();
+        if (perf.directEncode && !filters?.some(f => f.enabled) && !modelPath && !benchmarkMode && !segment?.enabled && !isPreviewEnabled() && !configManager.getColorimetrySettings().hdr?.enabled) {
+          let stream: DirectStream = {}, standardTemplate = false;
+          try {
+            const ffprobe = FFmpegManager.getFFprobePath();
+            if (ffprobe) {
+              const raw = await promisify(execFile)(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=pix_fmt,field_order,color_space,color_transfer,color_primaries,color_range,nb_frames:stream_tags=rotate:stream_side_data=rotation', '-of', 'json', videoPath], { timeout: 15000, windowsHide: true });
+              stream = JSON.parse(raw.stdout).streams?.[0] ?? {};
+            }
+            const saved = await fs.readFile(path.join(PATHS.CONFIG, 'vapoursynth_template.vpy'), 'utf8');
+            const bundled = await fs.readFile(path.join(fixAsarPath(app.getAppPath()), 'include', 'vapoursynth_template.vpy'), 'utf8');
+            standardTemplate = saved.trim() === bundled.trim();
+          } catch { /* Unknown eligibility retains the established processing path. */ }
+          if (executor.isStopped) throw new Error('Canceled');
+          const encoding = configManager.getEncodingSettings(), color = configManager.getColorimetrySettings();
+          if (canDirectEncode({ enabled: perf.directEncode, filters: filters ?? [], modelPath, hdr: color.hdr?.enabled, overwriteMatrix: color.overwriteMatrix, segment, benchmark: benchmarkMode, preview: isPreviewEnabled(), encoding, processingFormat: configManager.getProcessingFormat(), standardTemplate, stream })) {
+            const source = await probeVideo(videoPath);
+            if (!source.streams) throw new Error('Could not read source streams.');
+            await executor.executeDirect(videoPath, outputPath, source.streams, await FFmpegSettingsManager.loadFFmpegConfig(configManager), Number(stream.nb_frames) || Math.round((source.streams.duration ?? 0) * (source.display.fps ?? 0)));
+            return { success: true, outputPath };
+          }
+        }
+
         // Generate VapourSynth script
         qlog('Generating VapourSynth script');
         

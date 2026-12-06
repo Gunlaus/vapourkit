@@ -1,3 +1,4 @@
+import { CoalescedWrites } from '../utils/coalescedWrites';
 import { freshSessionOnStartup } from '../utils/startupSession';
 // src/hooks/useWorkflowDocument.ts - The window's workflow settings, and where each change is saved.
 
@@ -76,6 +77,11 @@ export function useWorkflowDocument({ isSetupComplete, recommendedBackend, onLog
 
   // What the config holds, as far as this window knows; null until read.
   const configRef = useRef<Partial<ConfigSettings> | null>(null);
+  const coalesced = useRef<CoalescedWrites<ConfigField, ConfigSettings[ConfigField]> | null>(null);
+  if (!coalesced.current) coalesced.current = new CoalescedWrites(async (key, value) => {
+    try { await saveConfigSetting(key, value); }
+    catch (error) { onLogRef.current(`Error saving ${key}: ${getErrorMessage(error)}`); }
+  });
   // Config writes, in order.
   const configWritesRef = useRef<Promise<void>>(Promise.resolve());
   // The set-aside project settings as last written, or null when there are none.
@@ -92,9 +98,7 @@ export function useWorkflowDocument({ isSetupComplete, recommendedBackend, onLog
     for (const key of Object.keys(changes) as ConfigField[]) {
       const value = changes[key] as ConfigSettings[typeof key];
       (config as Record<string, unknown>)[key] = value;
-      configWritesRef.current = configWritesRef.current
-        .then(() => saveConfigSetting(key, value))
-        .catch(error => onLogRef.current(`Error saving ${key}: ${getErrorMessage(error)}`));
+      configWritesRef.current = coalesced.current!.enqueue(key, value);
     }
 
     const aside = projectConfigAside(state);

@@ -1,3 +1,4 @@
+import { directEncodeArgs } from './directEncode';
 import { verifyHdrOutput } from './hdrOutput';
 import { pipelineResult } from './pipelineResult';
 import { MatroskaPipe } from './matroskaPipe';
@@ -52,6 +53,7 @@ export interface UpscaleProgress {
 }
 
 export class UpscaleExecutor {
+  private direct = false;
   private mainWindow: BrowserWindow | null;
   private vspipePath: string;
   private pythonPath: string;
@@ -235,6 +237,47 @@ export class UpscaleExecutor {
       const videoPipe = this.setupProcessPiping(vspipe, ffmpeg);
       this.videoPipe = videoPipe;
       this.setupProcessMonitoring(vspipe, ffmpeg, totalFrames, outputPath, resolve, reject, benchmarkMode, videoPipe);
+    });
+  }
+
+  /** File-to-file FFmpeg fast path; the same executor owns cancel/kill. */
+  async executeDirect(input: string, output: string, metadata: VideoMetadata, config: FFmpegConfig, planned: number): Promise<void> {
+    this.throwIfStopped();
+    const executable = FFmpegManager.getFFmpegPath();
+    if (!executable) throw new Error('FFmpeg is missing.');
+    this.direct = true; this.runStartedAt = Date.now();
+    const args = directEncodeArgs(input, output, metadata, config);
+    this.diagnostic('[direct] Encoding directly from the source; no frame pipe or VapourSynth indexing.');
+    await fs.ensureDir(path.dirname(output));
+    this.throwIfStopped();
+    return new Promise((resolve, reject) => {
+      const child = spawn(executable, args, createWorkloadSpawnOptions({ windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] }));
+      this.ffmpegProcess = child;
+      let frames = 0, stderr = '';
+      const progress = new FFmpegProgress(p => {
+        frames = p.frame;
+        this.sendProgress({ type: 'progress', currentFrame: frames, totalFrames: planned, fps: p.fps,
+          percentage: planned ? Math.min(99, frames / planned * 100) : 0, message: `Encoding frame ${frames}` });
+      });
+      child.stdin?.on('error', () => {});
+      child.stderr?.on('data', (data: Buffer) => { const text = data.toString(); stderr = (stderr + text).slice(-32768); progress.push(text); });
+      child.once('error', reject);
+      child.once('close', async code => {
+        if (this.ffmpegProcess === child) this.ffmpegProcess = null;
+        progress.flush();
+        const elapsed = Date.now() - this.runStartedAt;
+        const record = (status: string) => this.diagnostic('[pipeline-summary] ' + JSON.stringify({ backend: 'ffmpeg-direct', status, encodedFrames: frames, elapsedMs: elapsed, averagePipelineFps: elapsed ? frames * 1000 / elapsed : 0 }));
+        if (this.isStopped) { record('cancelled'); reject(new Error('Canceled')); return; }
+        if (code !== 0) { record('failed'); reject(new Error('Direct FFmpeg encode failed: ' + stderr.slice(-4000))); return; }
+        try {
+          if (!frames || !(await fs.stat(output)).size) throw new Error('FFmpeg produced no encoded frames.');
+          this.throwIfStopped();
+          record('completed');
+          this.diagnostic(pipelineResult(frames, elapsed));
+          this.sendProgress({ type: 'complete', currentFrame: frames, totalFrames: frames, fps: frames * 1000 / Math.max(1, elapsed), percentage: 100, message: 'Processing completed successfully!' });
+          resolve();
+        } catch (error) { record(this.isStopped ? 'cancelled' : 'failed'); reject(error); }
+      });
     });
   }
 
@@ -798,6 +841,12 @@ export class UpscaleExecutor {
     const vspipeProcess = this.process;
     const ffmpegProcess = this.ffmpegProcess;
     
+    if (this.direct && ffmpegProcess) {
+      ffmpegProcess.stdin?.write('q\n');
+      const timer = setTimeout(() => terminateProcessTree(ffmpegProcess), 10000);
+      ffmpegProcess.once('close', () => clearTimeout(timer));
+      return;
+    }
     // Step 1: Unpipe vspipe from ffmpeg first
     if (vspipeProcess && vspipeProcess.stdout && ffmpegProcess && ffmpegProcess.stdin) {
       logger.upscale('Unpiping vspipe from ffmpeg');

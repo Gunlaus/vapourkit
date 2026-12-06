@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const spawn = vi.fn();
 vi.mock('child_process', () => ({ spawn: (...args: unknown[]) => spawn(...args) }));
-vi.mock('fs-extra', () => ({ pathExists: async () => true, readFile: async () => 'script' }));
+vi.mock('fs-extra', () => ({ pathExists: async () => true, readFile: async () => 'script', ensureDir: vi.fn(async () => {}), stat: vi.fn(async () => ({ size: 1 })) }));
 vi.mock('./logger', () => ({
   logger: {
     upscale: vi.fn(), info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn(),
@@ -231,5 +231,41 @@ describe('producer diagnostics before a media header', () => {
     producer.stderr.write("Python exception: No module named 'external_filter'\n");
     producer.emit('close',1);
     await expect(run).rejects.toThrow('This filter needs the Python module "external_filter"');
+  });
+});
+
+
+describe('direct encoder lifecycle', () => {
+  beforeEach(() => spawn.mockReset());
+  it('does not spawn after cancellation during directory preparation', async () => {
+    const fs = await import('fs-extra');
+    let release!: () => void;
+    vi.mocked(fs.ensureDir).mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }) as never);
+    const executor = new UpscaleExecutor('/vs/vspipe', '/py');
+    const run = executor.executeDirect('/input', '/output', source, {videoArgs:[]}, 10);
+    executor.cancel(); release();
+    await expect(run).rejects.toThrow('Canceled'); expect(spawn).not.toHaveBeenCalled();
+  });
+  it('only reports success after real encoded frames and file checks', async () => {
+    const { EventEmitter } = await import('events'); const { PassThrough } = await import('stream');
+    const child = Object.assign(new EventEmitter(), {stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough()});
+    spawn.mockReturnValueOnce(child);
+    const executor = new UpscaleExecutor('/vs/vspipe', '/py'); const logs: string[]=[];
+    executor.onDiagnostic = message => logs.push(message);
+    const run = executor.executeDirect('/input', '/output', source, {videoArgs:[]}, 10);
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+    child.emit('close', 0);
+    await expect(run).rejects.toThrow('no encoded frames');
+    expect(logs.some(s => s.includes('"status":"completed"'))).toBe(false);
+  });
+  it('graceful cancellation stops the file input instead of merely closing its stdin', async () => {
+    const { EventEmitter } = await import('events'); const { PassThrough } = await import('stream');
+    const child = Object.assign(new EventEmitter(), {stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough()});
+    spawn.mockReturnValueOnce(child);
+    const executor = new UpscaleExecutor('/vs/vspipe', '/py');
+    const run = executor.executeDirect('/input', '/output', source, {videoArgs:[]}, 10);
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+    executor.cancel(); expect(child.stdin.read().toString()).toBe('q\n');
+    child.emit('close', 0); await expect(run).rejects.toThrow('Canceled');
   });
 });

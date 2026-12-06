@@ -123,7 +123,7 @@ def ai_input(clip, settings):
     return core.std.Expr(canonical, 'x 0 max 1 min')
 
 
-def convert(clip, settings, model=None, cache=None, backend='tensorrt', builder=None, streams=1, cuda_graph=True):
+def convert(clip, settings, model=None, cache=None, backend='tensorrt', builder=None, streams=1, cuda_graph=True, compute='reference'):
     import vapoursynth as vs
     core = vs.core
     peak, white, strength = validate(settings)
@@ -131,7 +131,7 @@ def convert(clip, settings, model=None, cache=None, backend='tensorrt', builder=
         if not model or not cache or not builder: raise RuntimeError('HDRTVNet++ model/runtime paths are missing.')
         import vk_hdr_ai
         canonical = ai_input(clip, settings)
-        prediction = vk_hdr_ai.load_model(canonical, model, cache, backend, builder, streams, cuda_graph)
+        prediction = vk_hdr_ai.load_model(canonical, model, cache, backend, builder, streams, cuda_graph, compute)
         return finish_ai(prediction, settings)
     rgb = _linear_rgb(clip, settings)
     rgb = core.std.Expr(rgb, 'x 0 max 1 min')

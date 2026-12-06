@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setPreviewEnabled: (enabled: boolean) => ipcRenderer.invoke('set-preview-enabled', enabled),
   // Dependency management
   platform: process.platform,
+  prefetchSource: (file: string) => ipcRenderer.invoke('prefetch-source', file),
   checkEncodingSupport: (request: { encoder: string; pixelFormat: string }) => ipcRenderer.invoke('check-encoding-support', request),
   checkDependencies: () => ipcRenderer.invoke('check-dependencies'),
   getNvencDriverProblem: () => ipcRenderer.invoke('get-nvenc-driver-problem'),

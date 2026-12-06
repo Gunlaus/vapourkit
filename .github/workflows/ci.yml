@@ -52,6 +52,8 @@ jobs:
           python -m unittest discover -s scripts/tests -p test_rtx_runtime.py -v
           python -m unittest discover -s scripts/tests -p test_hdr_runtime.py -v
           python -m unittest discover -s scripts/tests -p test_hdr_ai.py -v
+          python -m unittest discover -s scripts/tests -p test_fused_models.py -v
+          python -m unittest discover -s scripts/tests -p test_stream_tuning.py -v
 
 
       - uses: actions/setup-python@v5

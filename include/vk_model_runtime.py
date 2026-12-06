@@ -63,6 +63,25 @@ SPATIAL_ADAPTER = 'spatial-pad-crop-v1'
 SPATIAL_PROBE_TIMEOUT = 45
 
 
+def atomic_write_bytes(target, data):
+    """Publish complete cache files beside their target; never expose a partial."""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stage = target.with_name(target.name + f'.{os.getpid()}-{time.monotonic_ns()}.tmp')
+    try:
+        stage.write_bytes(data)
+        for attempt in range(5):
+            try:
+                os.replace(stage, target)
+                break
+            except PermissionError:
+                if attempt == 4: raise
+                time.sleep(.05 * (attempt + 1))
+    finally:
+        try: stage.unlink()
+        except FileNotFoundError: pass
+
+
 def _spatial_probe(source):
     """Bounded CPU discovery; acceptance is sampled, not a proof for every shape."""
     import numpy as np
@@ -431,6 +450,12 @@ def trt_model(clips, engine_path, streams, use_cuda_graph=False, backend='tensor
     fails, the ordinary path must itself succeed before we report a fallback.
     Failure of both paths preserves the original exception as its cause.
     """
+    if os.environ.get('VK_TUNE_STREAMS') == '1':
+        import vk_stream_tuning
+        # Constructor recursion is guarded inside the tuner, including fallback.
+        if not vk_stream_tuning._BUSY:
+            return vk_stream_tuning.select(clips, engine_path, streams,
+                lambda count: trt_model(clips, engine_path, count, use_cuda_graph, backend))
     import vapoursynth as vs
     plugin = vs.core.trt_rtx if backend == 'tensorrt-rtx' else vs.core.trt
     key = (str(engine_path), streams)
