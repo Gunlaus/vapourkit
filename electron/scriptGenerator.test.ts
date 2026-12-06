@@ -947,8 +947,9 @@ it('retains RGB only at adjacent unreferenced image-model boundaries and can dis
 it('emits valid optional fusion with a complete separate-model fallback', async () => {
   const precision = vi.spyOn(configManager, 'isModelFp32').mockReturnValue(true);
   try {
-    const script = await generate([aiFilter(0, 'C:/models/a.onnx', 'tensorrt-rtx'), aiFilter(1, 'C:/models/b.onnx', 'tensorrt-rtx')], false, 'tensorrt-rtx', 2, 'win32', { ...DEFAULT_PIPELINE_SETTINGS, fusedModels: true });
+    const script = await generate([aiFilter(0, 'C:/models/a.onnx', 'tensorrt-rtx', 1), aiFilter(1, 'C:/models/b.onnx', 'tensorrt-rtx')], false, 'tensorrt-rtx', 2, 'win32', { ...DEFAULT_PIPELINE_SETTINGS, fusedModels: true });
     expect(script).toContain('_vk_fusion.load_chain');
+    expect(script).toContain('with_hdr=False, streams=1');
     expect(script).toContain('Separate-model fallback:');
     expect(script).toContain('clip = _vk_before_fusion');
     const python = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', 'import ast,sys; ast.parse(sys.stdin.read())'], { input: script, encoding: 'utf8' });

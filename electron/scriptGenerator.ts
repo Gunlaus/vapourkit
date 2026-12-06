@@ -595,8 +595,9 @@ export class VapourSynthScriptGenerator {
       if (hdr.enabled) paths.push((await prepareHdrTvNet()).model);
       const builder = await ensureEngineBuilderScript();
       const first = enabledMain[0];
+      const fusedStreams = Math.min(...enabledMain.map(f => f.numStreams ?? config.numStreams ?? 2), ...(hdr.enabled ? [performance.hdrStreams] : []));
       const initial = this.generateAIModelCode(first, getProvider('tensorrt-rtx'), true, 'image', defaultMatrix, defaultPrimaries, defaultTransfer).split('# Single-frame upscaling')[0];
-      const fused = `import vk_fused_models as _vk_fusion\nclip = _vk_fusion.load_chain(clip, ${JSON.stringify(paths)}, ${pyString(path.join(PATHS.APP_DATA, 'fused-models'))}, ${pyString(builder)}, ${pyString(PATHS.PYTHON)}, with_hdr=${hdr.enabled ? 'True' : 'False'}, streams=${hdr.enabled ? performance.hdrStreams : config.numStreams ?? 2}, cuda_graph=${performance.trtCudaGraphs ? 'True' : 'False'}, compute=${pyString(performance.hdrCompute)})\n`;
+      const fused = `import vk_fused_models as _vk_fusion\nclip = _vk_fusion.load_chain(clip, ${JSON.stringify(paths)}, ${pyString(path.join(PATHS.APP_DATA, 'fused-models'))}, ${pyString(builder)}, ${pyString(PATHS.PYTHON)}, with_hdr=${hdr.enabled ? 'True' : 'False'}, streams=${fusedStreams}, cuda_graph=${performance.trtCudaGraphs ? 'True' : 'False'}, compute=${pyString(performance.hdrCompute)})\n`;
       const finish = hdr.enabled ? '_vk_fused_hdr = True\n' : 'clip = core.resize.Point(clip, format=vs.YUV444P16, matrix_s="709", primaries_s="709", transfer_s="709")\n';
       const indent = (code: string) => code.split('\n').map(line => '    ' + line).join('\n');
       filterCode = filterCode.slice(0, fusionStart) + '_vk_fused_hdr = False\n_vk_before_fusion = clip\ntry:\n' + indent(initial + fused + finish)

@@ -73,6 +73,10 @@ def load_chain(clip, sources, cache, builder, python, with_hdr=False, streams=1,
     graph = compose(sources, cache)
     if with_hdr:
         import vk_hdr_ai
-        return vk_hdr_ai.load_model(clip, graph, str(graph.parent / 'engines'), 'tensorrt-rtx', builder, streams, cuda_graph, compute)
-    import vk_rtx_runtime
-    return vk_rtx_runtime.load_model(clip, str(graph), streams, 'fp32', builder, python, str(graph.parent / 'engines'), cuda_graph)
+        result = vk_hdr_ai.load_model(clip, graph, str(graph.parent / 'engines'), 'tensorrt-rtx', builder, streams, cuda_graph, compute)
+    else:
+        import vk_rtx_runtime
+        result = vk_rtx_runtime.load_model(clip, str(graph), streams, 'fp32', builder, python, str(graph.parent / 'engines'), cuda_graph)
+
+    print(f'[vk-fusion] Selected {len(sources)}-stage composed graph, streams={streams}, HDR={with_hdr}.', file=sys.stderr, flush=True)
+    return result
