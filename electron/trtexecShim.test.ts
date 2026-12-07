@@ -41,6 +41,7 @@ const BUILDER_MARKER = '# staged by trtexecShim.test.ts\n';
 beforeAll(async () => {
   await fs.ensureDir(path.join(testRoot, 'include'));
   await fs.copy(path.join(__dirname, '..', 'include', 'vk_model_runtime.py'), path.join(testRoot, 'include', 'vk_model_runtime.py'));
+  for (const helper of ['vk_stream_tuning.py', 'vk_rtx_runtime.py']) await fs.copy(path.join(__dirname, '..', 'include', helper), path.join(testRoot, 'include', helper));
   // ensureTrtexecShim copies the builder out of the app bundle
   await fs.ensureDir(path.join(testRoot, 'include'));
   await fs.writeFile(path.join(testRoot, 'include', 'build_trt_engine.py'), BUILDER_MARKER);
@@ -72,6 +73,16 @@ describe('ensureTrtexecShim', () => {
     await fs.remove(helper);
     await ensureTrtexecShim();
     expect(await fs.readFile(helper, 'utf8')).toBe(await fs.readFile(path.join(testRoot, 'include', 'vk_model_runtime.py'), 'utf8'));
+  });
+
+  it('restages the model helper dependency beside the builder, including stale copies', async () => {
+    const target = path.join(PATHS.APP_DATA, 'vk_stream_tuning.py');
+    for (const stale of [false, true]) {
+      if (stale) await fs.writeFile(target, '# obsolete helper');
+      else await fs.remove(target);
+      await ensureTrtexecShim();
+      expect(await fs.readFile(target, 'utf8')).toBe(await fs.readFile(path.join(testRoot, 'include', 'vk_stream_tuning.py'), 'utf8'));
+    }
   });
 
   it('restores the environment vsmlrt strips before spawning it', async () => {

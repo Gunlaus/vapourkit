@@ -98,6 +98,7 @@ beforeAll(async () => {
     await fs.copy(path.join(__dirname, '..', 'include', file), path.join(testRoot, 'include', file));
   }
   await fs.copy(path.join(__dirname, '..', 'include', 'vk_model_runtime.py'), path.join(testRoot, 'include', 'vk_model_runtime.py'));
+  for (const helper of ['vk_stream_tuning.py', 'vk_rtx_runtime.py']) await fs.copy(path.join(__dirname, '..', 'include', helper), path.join(testRoot, 'include', helper));
   // generateScript reads the template from <appData>/config/; stage the real
   // bundled template there so tests exercise the actual placeholder layout
   const templateSrc = path.join(__dirname, '..', 'include', 'vapoursynth_template.vpy');

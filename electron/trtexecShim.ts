@@ -44,33 +44,30 @@ export async function ensureEngineBuilderScript(): Promise<string> {
     finally { await fs.remove(stage); }
   }
   await ensureModelRuntimeScript();
-  const rtxHelper = path.join(getBundledBasePath(), 'include', 'vk_rtx_runtime.py');
-  if (await fs.pathExists(rtxHelper)) {
-    const content = await fs.readFile(rtxHelper);
-    const target = path.join(PATHS.APP_DATA, 'vk_rtx_runtime.py');
-    const current = await fs.readFile(target).catch(() => null);
-    if (!current?.equals(content)) {
-      const stage = `${target}.${randomUUID()}.tmp`;
-      try { await fs.writeFile(stage, content); await fs.rename(stage, target); }
-      finally { await fs.remove(stage); }
-    }
-  }
+  await stageRuntimeHelper('vk_rtx_runtime.py');
   return builderScript;
 }
 
 /** Stage the application helper for both shape inspection and engine builds. */
 export async function ensureModelRuntimeScript(): Promise<string> {
-  const target = path.join(PATHS.APP_DATA, 'vk_model_runtime.py');
-  const bundled = await fs.readFile(path.join(getBundledBasePath(), 'include', 'vk_model_runtime.py')).catch(() => { throw new Error('Vapourkit application runtime is incomplete: vk_model_runtime.py is missing from this build. Extract a complete current application build into a new folder.'); });
+  // Both directories are independent Python import roots: data/ for builder
+  // children and data/config/ for generated VapourSynth scripts. Stage the
+  // model helper's dependencies beside it, not just in the render directory.
+  for (const name of ['vk_model_runtime.py', 'vk_stream_tuning.py']) await stageRuntimeHelper(name);
+  return path.join(PATHS.APP_DATA, 'vk_model_runtime.py');
+}
+
+async function stageRuntimeHelper(name: string): Promise<void> {
+  const target = path.join(PATHS.APP_DATA, name);
+  const bundled = await fs.readFile(path.join(getBundledBasePath(), 'include', name)).catch(() => {
+    throw new Error(`Vapourkit application runtime is incomplete: ${name} is missing from this build. Extract a complete current application build into a new folder.`);
+  });
   const current = await fs.readFile(target).catch(() => null);
-  if (!current || !current.equals(bundled)) {
-    await fs.ensureDir(PATHS.APP_DATA);
-    const { randomUUID } = await import('crypto');
-    const stage = `${target}.${randomUUID()}.tmp`;
-    await fs.writeFile(stage, bundled);
-    await fs.rename(stage, target);
-  }
-  return target;
+  if (current?.equals(bundled)) return;
+  await fs.ensureDir(PATHS.APP_DATA);
+  const stage = `${target}.${randomUUID()}.tmp`;
+  try { await fs.writeFile(stage, bundled); await fs.rename(stage, target); }
+  finally { await fs.remove(stage); }
 }
 
 /**

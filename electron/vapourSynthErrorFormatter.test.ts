@@ -68,3 +68,11 @@ it('prioritizes the script exception over an unrelated API4 plugin autoload fail
   expect(result).toContain(startup);
   expect(result).toContain('[vk-build] progress 100');
 });
+
+
+it.each(['vk_stream_tuning', 'vk_hdr_ai', 'vk_fused_models', 'vk_rtx_runtime'])('identifies %s as an application helper', module => {
+  const message = formatVapourSynthValidationError(`ModuleNotFoundError: No module named '${module}'`);
+  expect(message).toContain('application');
+  expect(message).toContain('Plugin reinstall will not repair');
+  expect(message).not.toContain('This filter needs the Python module');
+});

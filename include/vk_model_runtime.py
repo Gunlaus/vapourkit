@@ -450,7 +450,7 @@ def trt_model(clips, engine_path, streams, use_cuda_graph=False, backend='tensor
     fails, the ordinary path must itself succeed before we report a fallback.
     Failure of both paths preserves the original exception as its cause.
     """
-    if os.environ.get('VK_TUNE_STREAMS') == '1':
+    if os.environ.get('VK_TUNE_STREAMS') == '1' and streams > 1 and clips and getattr(clips[0], 'num_frames', 0) >= 8:
         import vk_stream_tuning
         # Constructor recursion is guarded inside the tuner, including fallback.
         if not vk_stream_tuning._BUSY:
@@ -562,7 +562,24 @@ def reference_worker(request_file):
     np.save(root / 'output.npy', output, allow_pickle=False)
 
 
+@contextmanager
+def validation_environment():
+    """Engine correctness checks must not inherit render-time autotuning."""
+    previous = os.environ.get('VK_TUNE_STREAMS')
+    os.environ['VK_TUNE_STREAMS'] = '0'
+    try:
+        yield
+    finally:
+        if previous is None: os.environ.pop('VK_TUNE_STREAMS', None)
+        else: os.environ['VK_TUNE_STREAMS'] = previous
+
+
 def validate_engine(engine_path, opts):
+    with validation_environment():
+        return _validate_engine(engine_path, opts)
+
+
+def _validate_engine(engine_path, opts):
     """Real plugin inference, not only deserialization or clip metadata."""
     import numpy as np
     import vapoursynth as vs
